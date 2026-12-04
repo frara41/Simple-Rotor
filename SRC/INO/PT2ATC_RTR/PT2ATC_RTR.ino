@@ -1,331 +1,264 @@
 
+/* PT2ATC-RTR firmware V 0.0 - apontamento de rotor via serial, com feedback de posição por pot,
+   visor OLED e velocidade calculada por PID.
 
-/* RotorSerialPointPIDOled4P2 v  0.4- código apontamento de rotor via serial com feedback de posição por pot via OLED. Velocidade calculada por PID
+   Calibrado para o Protótipo 02 (PVC). Esta versão controla apenas o AZIMUTE.
 
+   Reinicio do desenvolvimento, com ajuda do Claudinho 
+   Mudanças em relação à 4P2b (versão em uso no rotor em nov/2026):
+   - leitura serial não bloqueante (Serial.readString() travava o loop por 1 s a cada comando);
+   - aceita mensagens terminadas em '\n' OU encerradas por silêncio (compatível com o GPreader atual);
+   - validação de comandos (lixo na serial não leva mais o rotor para 0);
+   - limites de curso efetivos (na 4P2b o ";" anulava os testes e o movimento não checava limites);
+     AZmin/AZmax = -270/+270 equivalem a Potmin/Potmax = 282/742; comando do motor decidido em um só ponto;
+   - PID com Input/Setpoint corretos e integrador zerado com o motor parado;
+   - média de 8 leituras do pot e cálculo do ângulo em ponto flutuante com arredondamento;
+   - OLED atualizado a cada T_OLED ms (antes travava o loop a cada volta);
+   - sem objetos String (economia de RAM no Uno/Nano);
+   - retorno de posição pela serial: linha "POS <az> <el>" (ver protocolo abaixo);
+   - opção de manter a posição atual ao reiniciar, em vez de ir para o Norte.
 
-Este código está calibrado para  o Prótótipo 02 (PVC) > em desenvolvimento em 26/08/2025
-> precisa de testes para refinar valores de  PID
-> precisa de ajustes para novo oled > and
-> Testar retorno de comunicação de posição via serial
+   Protocolo serial (9600 bps):
+   PC -> Arduino (terminar com '\n'; sem terminador também funciona, encerrado por silêncio de T_GAP ms)
+     "az:el"   alvo, az em graus no formato do rotor (-270..270), el em graus
+     "PNN"     parking Norte (0:0)
+     "PSE"     parking Sul pela esquerda (-180:0)
+     "PSD"     parking Sul pela direita (180:0)
+     "?"       pede a posição atual
+     "V"       pede a versão do código
+   Arduino -> PC: "VER <nome e versão>\r\n" ao iniciar e em resposta a "V"
+   Arduino -> PC: "POS <az> <el>\r\n"  (az no formato do rotor, -270..270), enviada:
+     - ao iniciar (serve como sinal de "pronto");
+     - em resposta a "?";
+     - ao aceitar um novo alvo (confirma o recebimento);
+     - quando o rotor chega ao alvo (ou para no limite de curso);
+     - a cada T_REPORT ms enquanto o motor estiver girando (T_REPORT = 0 desliga).
+   Nesta versão não há pot de elevação: <el> repete o alvo de elevação recebido.
 
-
-Controla motor DC com ponte H  via comando serial
-Controla direção e velocidade (usando PWM)
-
-A porta de leitura analógica do pot2 do arduino retorna um valor entre 0 e 1024, mapeando  a posição angular do rotor
-A velocidade é proporcional ao erro da posição angular do pot2 em relação ao angulo enviado via serial, calculada via PID
-
-O resultado do apontamento do rotor é apresentado no visor oled, nos formatos -180> 0 > 180 
-
-lembrar que no arduino A4= SDA, e  A5= SCL, e o display funcionou com 3.3v...
+   No Arduino Uno/Nano: A4 = SDA, A5 = SCL; o display funcionou com 3,3 V.
 */
- 
+
 #include <SPI.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <PID_v1.h>
+#include <math.h>
 
+#define VERSAO "PT2ATC-RTR  V0.0 20261203"   // atualize a cada alteração do código
 
+// ---------------- Pinos ----------------
+const int IN1 = 10;  // Pino IN1 da ponte H
+const int IN2 = 11;  // Pino IN2 da ponte H
+const int ENA = 9;   // Pino ENA da ponte H (PWM)
+const int pin2 = A1; // pot de posição de azimute (pot2)
 
+// ---------------- Calibração (RotorPotCall) ----------------
+const long Pot180n = 359; // leitura do pot2 equivalente a -180 graus >> rotor2
+const long Pot180p = 665; // leitura do pot2 equivalente a +180 graus >> rotor2
 
-int IN1 = 10; // Pino IN1 da ponte H
-int IN2 = 11; // Pino IN2 da ponte H
-int ENA = 9;  // Pino ENA da ponte H
-int pin1 = A0;
-int pin2 = A1;
-int t1 = 10;
+const long AZmin = -270; // curso mínimo do rotor, em graus
+const long AZmax = 270;  // curso máximo do rotor, em graus
+const long ELmin = -10;  // faixa aceita para o alvo de elevação
+const long ELmax = 180;
 
+// ---------------- Ajustes de operação ----------------
+const int vmin = 120;                 // velocidade (PWM) mínima
+const int tol = 2;                    // tolerância (graus) entre azimute do rotor e alvo
+const unsigned long T_OLED = 250;     // ms entre atualizações do OLED
+const unsigned long T_REPORT = 2000;  // ms entre envios de posição com o motor girando (0 = desliga)
+const unsigned long T_GAP = 30;       // ms de silêncio que encerram uma mensagem sem '\n'
+const bool IR_PARA_NORTE_NO_BOOT = false; // true = comportamento antigo (vai para 0 ao reiniciar)
 
-long pot2 =0;
-long Pot180n = 359; // valor do pot2 equivalente a - 180 graus >> rotor2
-long Pot180p = 665; // valor do pot2 equivalente a + 180 graus >> rotor2
+// ---------------- Estado ----------------
+long Azr = 0;   // azimute do rotor (-270..270)
+long Azr2 = 0;  // azimute do rotor (0..359)
+long Elr = 0;   // elevação do rotor (provisório: repete o alvo)
+long AZgp = 0;  // azimute alvo
+long ELgp = 0;  // elevação alvo
+long delt = 0;  // erro (alvo - rotor)
+long vel = 0;   // PWM aplicado
+bool movendo = false;
 
+char rxBuf[24];       // buffer de recepção serial
+byte rxLen = 0;
+bool rxDescartando = false;
+unsigned long tUltChar = 0;
+unsigned long tOled = 0;
+unsigned long tReport = 0;
+bool oledOk = false;
 
+// ---------------- PID ----------------
+double Kp = 1;    // ganho proporcional
+double Ki = 0.1;  // ganho integral
+double Kd = 0.1;  // ganho derivativo
+double Setpoint, Input, Output;
+PID myPID(&Input, &Output, &Setpoint, Kp, Ki, Kd, DIRECT);
 
-
-long Potmin = 282; // Valor mínimo  de curso do pot2, equivalente a -270
-long Potmax = 742; // valor máximo  de curso do pot2, equivalente a +270
-
-
-long ctp = 0;
-long delt = 0;
-long vel = 0;  
-int  vmin = 120; // define velocidade mínima
-long Azr = 0; // Azimute do rotor
-long Azr2 = 0; // Azimute do rotor outro formato
-long Azs1 = 0; // azimute alvo
-int tol = 2; // tolerância máxima no delta entre azimute do rotor e azimute alvo
-
-
-
-
-// variaveis de leitura serial:
-
-
-int AZgp = 0;
-int ELgp = 0;
-String TextToSend ="";
-String AZgp1 ="";
-String ELgp1 ="";
-String AZgp2 ="";
-String ELgp2 ="";
-
-
-
-
-
-
-
-
-// PID Gain variables
-// Fine tune as required
-double Kp = 1;  // Proportional Gain
-double Ki = 0.1;  // Integral Gain
-double Kd = 0.1;  // Derivative Gain
- 
-// PID Parameter variables
-double Setpoint;
-double Input;
-double Output;
-
-
-
-
-
-
-
-
-//Create display Object
 Adafruit_SSD1306 display = Adafruit_SSD1306(128, 64, &Wire);
 
+// =====================================================================
 
-
-
-
-
-
-
-// Create PID Object
-PID myPID(&Input, &Output, &Setpoint, Kp, Ki , Kd, DIRECT);
-
-
-
-
-
-
-
-
-void setup() {            
- display.begin(SSD1306_SWITCHCAPVCC, 0x3C); // Address 0x3C for 128x32
- display.display();
- delay(1000);
- // Clear the buffer.
- display.clearDisplay();
- display.display();
- // text display tests
- display.setTextSize(2);
- display.setTextColor(WHITE);
- 
- pinMode(IN1, OUTPUT);
- pinMode(IN2, OUTPUT);
- pinMode(pin1, INPUT);
- pinMode(pin2, INPUT);
- Serial.begin(9600);
-// Serial.setTimeout(10); // Testar se precisa usar ou não...
-
-
- //Serial.print("RotorserialPointPIDOled v 4P2b by Fabio Franca  em 26/08/2025");
-// Serial.println();
- digitalWrite(IN1,LOW);
- digitalWrite(IN2,LOW);
- 
- // definições do PID
- myPID.SetMode(AUTOMATIC);
- myPID.SetOutputLimits(-255, 255);
- myPID.SetSampleTime(20);
-
-
-
-
-
-
-
-
+long lerAzimute() {
+  long soma = 0;
+  for (byte i = 0; i < 8; i++) soma += analogRead(pin2); // média de 8 leituras (~1 ms)
+  float pot = soma / 8.0;
+  return lround(360.0 * (pot - Pot180n) / (Pot180p - Pot180n) - 180.0);
 }
 
+void enviaPosicao() {
+  Serial.print(F("POS "));
+  Serial.print(Azr);
+  Serial.print(' ');
+  Serial.println(Elr);
+  tReport = millis();
+}
 
+void enviaVersao() {
+  Serial.println(F("VER " VERSAO));
+}
 
+void processaComando(char *cmd) {
+  while (*cmd == ' ' || *cmd == '\t') cmd++;          // ignora espaços à esquerda
+  char *fim = cmd + strlen(cmd);
+  while (fim > cmd && (fim[-1] == ' ' || fim[-1] == '\t')) *--fim = '\0'; // e à direita
+
+  if (strcmp(cmd, "?") == 0) { enviaPosicao(); return; }
+  if (strcmp(cmd, "V") == 0) { enviaVersao(); return; }
+
+  if (strcmp(cmd, "PNN") == 0)      { AZgp = 0;    ELgp = 0; }
+  else if (strcmp(cmd, "PSE") == 0) { AZgp = -180; ELgp = 0; }
+  else if (strcmp(cmd, "PSD") == 0) { AZgp = 180;  ELgp = 0; }
+  else {
+    char *sep = strchr(cmd, ':');
+    if (sep == NULL) return;                 // formato inválido: ignora
+    *sep = '\0';
+    char *fimAz, *fimEl;
+    long az = strtol(cmd, &fimAz, 10);
+    long el = strtol(sep + 1, &fimEl, 10);
+    if (fimAz == cmd || *fimAz != '\0') return;        // azimute não numérico
+    if (fimEl == sep + 1 || *fimEl != '\0') return;    // elevação não numérica
+    if (az < AZmin || az > AZmax || el < ELmin || el > ELmax) return; // fora da faixa
+    AZgp = az;
+    ELgp = el;
+  }
+  Elr = ELgp;      // provisório, até existir pot de elevação
+  enviaPosicao();  // confirma o recebimento do alvo
+}
+
+void leSerial() {
+  while (Serial.available() > 0) {
+    char c = Serial.read();
+    tUltChar = millis();
+    if (c == '\n' || c == '\r') {
+      if (rxLen > 0 && !rxDescartando) { rxBuf[rxLen] = '\0'; processaComando(rxBuf); }
+      rxLen = 0;
+      rxDescartando = false;
+    } else if (rxLen < sizeof(rxBuf) - 1) {
+      rxBuf[rxLen++] = c;
+    } else {
+      rxLen = 0;              // mensagem longa demais: descarta até o fim dela
+      rxDescartando = true;
+    }
+  }
+  // Compatibilidade: mensagem sem terminador termina por silêncio
+  if ((rxLen > 0 || rxDescartando) && millis() - tUltChar > T_GAP) {
+    if (rxLen > 0 && !rxDescartando) { rxBuf[rxLen] = '\0'; processaComando(rxBuf); }
+    rxLen = 0;
+    rxDescartando = false;
+  }
+}
+
+void controlaMotor() {
+  long alvo = constrain(AZgp, AZmin, AZmax);
+  delt = alvo - Azr;
+
+  int sentido = 0;                               // +1, -1 ou 0 (parado)
+  if (labs(delt) > tol) sentido = (delt > 0) ? 1 : -1;
+  if (sentido > 0 && Azr >= AZmax) sentido = 0;  // limites de curso
+  if (sentido < 0 && Azr <= AZmin) sentido = 0;
+
+  if (sentido == 0) {
+    myPID.SetMode(MANUAL);   // congela o PID e zera a saída enquanto parado
+    Output = 0;
+    vel = 0;
+    analogWrite(ENA, 0);
+    digitalWrite(IN1, LOW);
+    digitalWrite(IN2, LOW);
+  } else {
+    Input = Azr;
+    Setpoint = alvo;
+    myPID.SetMode(AUTOMATIC); // ao retomar, reinicia o integrador a partir de Output = 0
+    myPID.Compute();
+    vel = constrain(labs((long)Output), (long)vmin, 255L);
+    if (sentido > 0) { digitalWrite(IN1, LOW);  digitalWrite(IN2, HIGH); }
+    else             { digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);  }
+    analogWrite(ENA, vel);
+  }
+
+  bool estavaMovendo = movendo;
+  movendo = (sentido != 0);
+  if (estavaMovendo && !movendo) enviaPosicao();   // chegou ao alvo (ou ao limite)
+}
+
+void atualizaOled() {
+  if (!oledOk) return;
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println(F("PT2ATC-RTR"));
+  display.print(F("SAT> "));
+  display.println(AZgp);
+  display.print(F("RTR> "));
+  display.println(Azr);
+  display.display();
+}
+
+// =====================================================================
+
+void setup() {
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(ENA, OUTPUT);
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  analogWrite(ENA, 0);
+
+  Serial.begin(9600);
+
+  oledOk = display.begin(SSD1306_SWITCHCAPVCC, 0x3C); // 128x64, endereço 0x3C
+  if (oledOk) {
+    display.clearDisplay();
+    display.setTextSize(2);
+    display.setTextColor(SSD1306_WHITE);
+    display.display();
+  }
+
+  myPID.SetOutputLimits(-255, 255);
+  myPID.SetSampleTime(20);
+  myPID.SetMode(MANUAL);
+
+  Azr = lerAzimute();
+  AZgp = IR_PARA_NORTE_NO_BOOT ? 0 : Azr;  // ao reiniciar, mantém a posição atual
+  ELgp = 0;
+  Elr = ELgp;
+  enviaVersao();                            // identifica o código gravado na placa
+  enviaPosicao();                           // primeira linha: sinal de "pronto"
+}
 
 void loop() {
- // Leitura de dados seriais:
- if (Serial.available()> 0 ){
-  String datain = Serial.readString();
-  delay(10);
-  datain.trim();
- 
-  if (datain == "PNN") {
-      TextToSend = "Parking N: ";
-      AZgp = 0;
-      ELgp = 0;
-      AZgp2 = String(AZgp, DEC);
-      ELgp2 = String(ELgp, DEC);
-      datain = "0";
-      delay(100);
-    }
-  if (datain == "PSE") {
-      TextToSend = "Parking S, esq.: ";
-      AZgp = -180;
-      ELgp = 0;
-      AZgp2 = String(AZgp, DEC);
-      ELgp2 = String(ELgp, DEC);
-      datain = "0";
-      delay(100);
-    }
-  if (datain == "PSD") {
-      TextToSend = "Parking S, dir.: ";
-      AZgp = 180;
-      ELgp = 0;
-      AZgp2 = String(AZgp, DEC);
-      ELgp2 = String(ELgp, DEC);
-      datain = "0";
-      delay(100);
-    }
-  if (datain != "0")
-  {
-   char *ptr = NULL;
-    char buff[8];
-    char *strings[3];
-    byte index = 0;
-    datain.toCharArray(buff,8);
-    ptr = strtok(buff,":");
-    while (ptr != NULL)
-    {
-      strings[index] = ptr;
-      index ++;
-      ptr = strtok(NULL,":");
-    }
-  AZgp1= strings[0];
-  ELgp1= strings[1];
-  AZgp = AZgp1.toInt();
-  ELgp = ELgp1.toInt();
-    AZgp2 = String(AZgp, DEC);
-    ELgp2 = String(ELgp, DEC);
-    datain = "0";
-    delay(100);
-   
+  leSerial();
+
+  Azr = lerAzimute();
+  Azr2 = (Azr >= 0) ? Azr : Azr + 360;      // formato 0..359 (para uso futuro / OLED)
+
+  controlaMotor();
+
+  if (movendo && T_REPORT > 0 && millis() - tReport >= T_REPORT) enviaPosicao();
+
+  if (millis() - tOled >= T_OLED) {
+    tOled = millis();
+    atualizaOled();
   }
- }
-
-
- // Leitura da posição do rotor:
- pot2 = analogRead(pin2);
- 
-
- Azr = int(360*(pot2 - Pot180n)/(Pot180p-Pot180n) -180); //  Calcula o valor do azimute do rotor, no formato -180 <> 180
- 
- delt = AZgp - Azr; // AZgp era azs1 antes...
- ctp = abs(delt);
-
-
-  // Calcula parâmetros PID e comanda o motor
-  Setpoint = Azr;
-  Input = AZgp; // era azs1.
-  myPID.Compute();
-  vel = abs(Output);
-    if (vel < vmin){
-    vel = vmin;
-  }
-  delt = AZgp - Azr; // AZgp era azs1 antes...
-  ctp = abs(delt);
-  analogWrite(ENA,vel);
-
-
- // opera o motor segundo a função de erro...
-
-
-// immplementa limites de movimentação do rotor, para evitar excesso de curso
- if (pot2 <= Potmin); {
-  digitalWrite(IN1, LOW);
-  digitalWrite(IN2, LOW);
-  }
- if (pot2 >= Potmax); {
-  digitalWrite(IN1, LOW);
-  digitalWrite(IN2, LOW);
-  }
-
-
-// Implementa tolerâncias na medida do Angulo
-  if (ctp <= tol) {
-  digitalWrite(IN1, LOW);
-  digitalWrite(IN2, LOW);
-   
-  }
- 
-  if ((ctp > tol) && (delt)  >=  0) {
-  digitalWrite(IN1, LOW);
-  digitalWrite(IN2, HIGH);
-  }
- 
-  if ((ctp > tol) && (delt)  <  0) {
-  digitalWrite(IN1, HIGH);
-  digitalWrite(IN2, LOW);
-  }
-
-
-
-
-
-
- // Escreve azimute rotor em formato 0-360
-  if (Azr >=0){
-    Azr2 =  Azr;
-  }
-  else {
-  Azr2 = 360 + Azr;
-  }
-
-
-
-
-  // Oled print
-  String Azrd = String(Azr, DEC);
-  String Azr2d = String(Azr2, DEC);
-  String AZgpd = String(AZgp, DEC);
-  // String Oleds = String(AZgpd + "<>" + Azrd +" : "+ Azr2d);
- // String Oleds = String(AZgpd + "<>" + Azrd);
- String Oleds = String(Azrd);
-  display.clearDisplay();
-  display.setCursor(0, 0);  
-  display.println("PT2ATC-RTR");
- // display.setCursor(0, 16);  
-  display.print("SAT> ");
-  display.println(AZgp);
-  display.print("RTR> "); 
-  display.println(Azr);
- // display.print(Oleds);
-  display.display();
- 
-  // Serial print
-  String deltd = String(delt, DEC);
-  String veld = String(vel, DEC);
-  TextToSend = String(AZgpd + "<>"+ Azrd +" : "+ Azr2d +" : "+ deltd +" : "+ veld);
-  //Serial.println(TextToSend);
- 
- // Releitura da posição do rotor:
-  pot2 = analogRead(pin2);
-  Azr = int(360*(pot2 - Pot180n)/(Pot180p-Pot180n) -180); //  Calcula o valor do azimute do rotor
- 
-  delay(t1);            // espera t1
-
-
-
-
-
-
-
-
-
-
- 
 }
+
+
