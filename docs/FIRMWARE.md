@@ -136,6 +136,19 @@ Renderização das telas (única simulação permitida):
 Teste na bancada: conferir cada estado e alerta no visor real: ligar, enviar alvos, enviar 285:0 (recusado), enviar texto inválido, esperar 30 s sem comandos durante um rastreio e desconectar o pot.
 
 
+### F4.1. Visor simplificado (economia de RAM)
+
+A versão do F4 compilou com 869 bytes de variáveis globais, deixando pouca pilha livre além do 1 KB do visor. O visor foi simplificado:
+
+- Mantidos: tela de abertura, linha de estado com o indicador PC, "AZ" e a posição em fonte 3x, e a linha do alvo (seta ou "=" seguido do valor) em fonte 2x.
+- Removidos: coluna EL (não há eixo de elevação), barra de curso com marcas, alerta LIMITE AZ, alerta SEM PC e a distinção PARK N / S-E / S-D (o destino aparece na linha do alvo).
+- Estados: PARADO, GIRANDO, NO ALVO, PARK e PARADA.
+- Alertas (linha de estado invertida), em ordem de prioridade:
+  - E1 POT: falha 1, o mesmo código do "ERR 1" da serial, até o R. E2, E3... ficam reservados para os próximos códigos de falha.
+  - A1 nnn: alvo de azimute fora da faixa (nnn = valor recusado; a linha do alvo mostra "x" e o valor). Dura T_ALERTA (5 s) ou até chegar um alvo válido.
+  - A2 CMD: comando inválido ou elevação fora da faixa. Mesma duração.
+- Os textos ficam em F("...") e são escritos direto no visor, sem buffers e sem snprintf.
+
 ## 4. Protocolo depois destes passos
 
 PC para Arduino (terminar com fim de linha):

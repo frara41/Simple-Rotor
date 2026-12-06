@@ -27,14 +27,14 @@ Firmware (detalhes em FIRMWARE.md), nesta ordem:
 - F1. Comandos simplificados e comando de parada
 - F2. Proteções: estado de falha, leitura do pot fora da faixa e limites de curso
 - F3. Correção do apontamento: parar quando o rotor passar do alvo
-- F4. Novo visor OLED
+- F4. Novo visor OLED (simplificado no F4.1)
 
 Interface (detalhes em INTERFACE.md), cada item depois do passo do firmware de que depende:
 
 - I1. Atualizar o script de teste da serial (depois de F1)
 - I2. GPreader: repassar o comando de parada do Gpredict (depois de F1)
 - I3. GPreader: mostrar as mensagens de falha do Arduino (depois de F2)
-- I4. GPreader: manter o indicador "PC" do visor aceso (depois de F4)
+- I4. GPreader: manter o indicador "PC" do visor aceso (depois de F4). Opcional desde o F4.1: o alerta "SEM PC" foi removido; sem o I4, só o círculo do PC fica vazio nos intervalos longos sem comandos.
 
 Depois desses passos: o usuário vai realizar testes com passagens reais. O que vem a seguir será decidido com base nos resultados.
 

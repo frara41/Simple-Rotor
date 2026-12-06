@@ -45,18 +45,18 @@
      Os outros códigos ficam reservados.
    Nesta versão não há pot de elevação: <el> repete o alvo de elevação recebido.
 
-   Visor OLED (F4):
+   Visor OLED (F4, simplificado no F4.1 para economizar RAM):
    - abertura (T_SPLASH ms, sem travar o controle): PT2ATC-RTR, versão curta e 9600 bps;
    - linha de cima: estado à esquerda; "PC" e um círculo à direita (cheio se chegou um
      comando válido nos últimos T_PC ms);
-   - colunas AZ e EL: posição em fonte grande (-270..270) e, abaixo, a linha do alvo
-     (seta para a direita/esquerda se o azimute vai aumentar/diminuir, "=" se parado);
-     a coluna EL mostra "--" e "alvo nn" enquanto TEM_EL = false;
-   - faixa de baixo: barra de curso de -270 a +270 (traço = alvo, triângulo = rotor).
-   Estados: PARADO, GIRANDO, NO ALVO, PARK N, PARK S-E, PARK S-D, PARADA (depois do S).
-   Alertas (linha de cima invertida), por prioridade: FALHA n POT (até o R),
-   AZ xxx FORA / EL xx FORA (alvo recusado, T_ALERTA ms ou até um alvo válido),
-   CMD INVALIDO (idem), LIMITE AZ (parado no limite de curso), SEM PC nnn s (em rastreio).
+   - "AZ" e a posição do rotor em fonte grande (-270..270); abaixo, a linha do alvo
+     (seta para a direita/esquerda se o azimute vai aumentar/diminuir, "=" se parado).
+   Estados: PARADO, GIRANDO, NO ALVO, PARK, PARADA (depois do S).
+   Alertas (linha de cima invertida), por prioridade:
+     E1 POT  falha 1 (o mesmo código do "ERR 1" da serial), até o R; E2, E3... reservados
+     A1 nnn  aviso 1: alvo de azimute fora da faixa (nnn = valor recusado; a linha do
+             alvo mostra "x" e o valor), T_ALERTA ms ou até chegar um alvo válido
+     A2 CMD  aviso 2: comando inválido ou elevação fora da faixa (idem)
 
    No Arduino Uno/Nano: A4 = SDA, A5 = SCL; o display funcionou com 3,3 V.
 */
@@ -68,7 +68,7 @@
 #include <PID_v1.h>
 #include <math.h>
 
-#define VERSAO_CURTA "V0.4"                                // atualize a cada alteração do código
+#define VERSAO_CURTA "V0.5"                                // atualize a cada alteração do código
 #define VERSAO "PT2ATC-RTR  " VERSAO_CURTA " 20261206"     // linha VER (nome, versão e data)
 
 // ---------------- Pinos ----------------
@@ -85,7 +85,6 @@ const long AZmin = -270; // curso mínimo do rotor, em graus
 const long AZmax = 270;  // curso máximo do rotor, em graus
 const long ELmin = -10;  // faixa aceita para o alvo de elevação
 const long ELmax = 180;
-const bool TEM_EL = false; // true quando existir o eixo de elevação (o visor passa a mostrar Elr)
 
 // ---------------- Ajustes de operação ----------------
 const int vmin = 120;                 // velocidade (PWM) mínima
@@ -95,8 +94,8 @@ const long AZcorteMin = -270;         // onde o motor é cortado (ajustar para d
 const long AZcorteMax = 270;          //   rotor passar do ponto por inércia)
 const unsigned long T_OLED = 250;     // ms entre atualizações do OLED
 const unsigned long T_SPLASH = 2000;  // ms de exibição da tela de abertura
-const unsigned long T_PC = 30000;     // ms sem comandos para apagar o indicador PC / alertar "SEM PC"
-const unsigned long T_ALERTA = 5000;  // ms de exibição dos alertas de comando (FORA, INVALIDO)
+const unsigned long T_PC = 30000;     // ms sem comandos para apagar o indicador PC
+const unsigned long T_ALERTA = 5000;  // ms de exibição dos avisos A1 e A2
 const unsigned long T_REPORT = 1000;  // ms entre envios de posição com o motor girando (0 = desliga)
 const unsigned long T_GAP = 30;       // ms de silêncio que encerram uma mensagem sem '\n'
 const bool IR_PARA_NORTE_NO_BOOT = false; // true = comportamento antigo (vai para 0 ao reiniciar)
@@ -113,18 +112,15 @@ bool movendo = false;
 int sentidoMov = 0;   // sentido em que o motor está girando (+1, -1 ou 0 = parado)
 bool parada = false;  // true depois do comando S: motor fica desligado até chegar novo alvo
 byte falha = 0;       // código da falha (0 = sem falha, 1 = leitura do pot fora da faixa)
-bool limiteAtivo = false; // motor impedido de seguir por estar no limite de curso
 
 // ---------------- Estado da operação (para o visor) ----------------
 bool emRastreio = false;      // último comando de movimento foi um alvo az:el
-char park = 0;                // 'N', 'E' (S-esq), 'D' (S-dir) ou 0
+bool park = false;            // último comando de movimento foi um estacionamento (N, SE, SD)
 bool houveCmd = false;        // já recebeu algum comando válido desde que ligou
 unsigned long tUltCmd = 0;    // momento do último comando válido
-bool alertaAtivo = false;     // alerta de comando (FORA / INVALIDO) em exibição
-char alertaTxt[18];           // texto do alerta
-unsigned long tAlerta = 0;
-char recusaEixo = 0;          // 'A' ou 'E' quando o alerta é de alvo recusado; 0 nos demais
-long valorRecusado = 0;
+byte aviso = 0;               // aviso em exibição: 0 = nenhum, 1 = alvo AZ fora, 2 = comando inválido
+unsigned long tAlerta = 0;    // momento em que o aviso começou
+long azRecusado = 0;          // valor do azimute recusado (aviso 1)
 
 char rxBuf[24];       // buffer de recepção serial
 byte rxLen = 0;
@@ -183,12 +179,8 @@ void registraComando() {        // comando válido recebido: acende o indicador 
   tUltCmd = millis();
 }
 
-void mostraAlerta(const char *txt, char eixo, long valor) {
-  strncpy(alertaTxt, txt, sizeof(alertaTxt) - 1);
-  alertaTxt[sizeof(alertaTxt) - 1] = '\0';
-  recusaEixo = eixo;
-  valorRecusado = valor;
-  alertaAtivo = true;
+void avisa(byte codigo) {      // liga um aviso no visor (A1 ou A2) por T_ALERTA ms
+  aviso = codigo;
   tAlerta = millis();
 }
 
@@ -207,8 +199,8 @@ void processaComando(char *cmd) {
     registraComando();
     AZgp = Azr;                    // o alvo passa a ser a posição atual
     parada = true;
-    emRastreio = false;            // parada pelo operador: sem alerta "SEM PC"
-    park = 0;
+    emRastreio = false;            // parada pelo operador
+    park = false;
     if (!movendo) enviaPosicao();  // se estava girando, o controlaMotor envia POS ao parar
     return;
   }
@@ -219,47 +211,42 @@ void processaComando(char *cmd) {
       AZgp = Azr;      // não retoma o movimento antigo sozinho
       parada = true;   // espera um alvo novo
       emRastreio = false;
-      park = 0;
+      park = false;
     }
     enviaPosicao();
     return;
   }
   if (falha != 0) { registraComando(); enviaErro(); return; }  // em falha, alvos são ignorados e respondidos com ERR
 
-  if (strcmp(cmd, "N") == 0 || strcmp(cmd, "PNN") == 0)       { AZgp = 0;    ELgp = 0; park = 'N'; }
-  else if (strcmp(cmd, "SE") == 0 || strcmp(cmd, "PSE") == 0) { AZgp = -180; ELgp = 0; park = 'E'; }
-  else if (strcmp(cmd, "SD") == 0 || strcmp(cmd, "PSD") == 0) { AZgp = 180;  ELgp = 0; park = 'D'; }
+  if (strcmp(cmd, "N") == 0 || strcmp(cmd, "PNN") == 0)       { AZgp = 0;    ELgp = 0; park = true; }
+  else if (strcmp(cmd, "SE") == 0 || strcmp(cmd, "PSE") == 0) { AZgp = -180; ELgp = 0; park = true; }
+  else if (strcmp(cmd, "SD") == 0 || strcmp(cmd, "PSD") == 0) { AZgp = 180;  ELgp = 0; park = true; }
   else {
     char *sep = strchr(cmd, ':');
-    if (sep == NULL) { mostraAlerta("CMD INVALIDO", 0, 0); return; }   // formato inválido: ignora
+    if (sep == NULL) { avisa(2); return; }   // formato inválido: ignora (aviso A2)
     *sep = '\0';
     char *fimAz, *fimEl;
     long az = strtol(cmd, &fimAz, 10);
     long el = strtol(sep + 1, &fimEl, 10);
     if (fimAz == cmd || *fimAz != '\0' ||                // azimute não numérico
         fimEl == sep + 1 || *fimEl != '\0') {            // elevação não numérica
-      mostraAlerta("CMD INVALIDO", 0, 0);
+      avisa(2);
       return;
     }
     registraComando();                       // o PC está se comunicando, mesmo que o alvo seja recusado
-    char txt[18];
-    if (az < AZmin || az > AZmax) {          // fora da faixa: ignora e avisa no visor
-      snprintf(txt, sizeof(txt), "AZ %ld FORA", az);
-      mostraAlerta(txt, 'A', az);
+    if (az < AZmin || az > AZmax) {          // azimute fora da faixa: ignora (aviso A1)
+      azRecusado = az;
+      avisa(1);
       return;
     }
-    if (el < ELmin || el > ELmax) {
-      snprintf(txt, sizeof(txt), "EL %ld FORA", el);
-      mostraAlerta(txt, 'E', el);
-      return;
-    }
+    if (el < ELmin || el > ELmax) { avisa(2); return; }  // elevação fora da faixa (aviso A2)
     AZgp = az;
     ELgp = el;
-    park = 0;
+    park = false;
   }
   registraComando();
-  emRastreio = (park == 0);  // alvo az:el = rastreio; estacionamento = fora de rastreio
-  alertaAtivo = false;       // um alvo válido encerra o alerta anterior
+  emRastreio = !park;        // alvo az:el = rastreio; estacionamento = fora de rastreio
+  aviso = 0;                 // um alvo válido encerra o aviso anterior
   parada = false;  // alvo válido: libera o motor depois de um S
   Elr = ELgp;      // provisório, até existir pot de elevação
   enviaPosicao();  // confirma o recebimento do alvo
@@ -303,10 +290,8 @@ void controlaMotor() {
     // Para quando o erro chega a zero ou troca de sinal (alcançou ou passou do alvo).
     if (delt * sentidoMov > 0) sentido = sentidoMov;
   }
-  bool noLimite = (sentido > 0 && Azr >= AZcorteMax) ||   // limites de curso
-                  (sentido < 0 && Azr <= AZcorteMin);
-  if (noLimite) sentido = 0;
-  limiteAtivo = noLimite && !parada && falha == 0;  // para o visor: parado pelo limite
+  if (sentido > 0 && Azr >= AZcorteMax) sentido = 0;  // limites de curso
+  if (sentido < 0 && Azr <= AZcorteMin) sentido = 0;
   if (parada) sentido = 0;                       // comando S: motor fica desligado
   if (falha != 0) sentido = 0;                   // falha: motor desligado
 
@@ -335,45 +320,12 @@ void controlaMotor() {
 }
 
 // =====================================================================
-// Visor OLED (128 x 64). Fonte tamanho 1 = 6x8 px por caractere; tamanho 2 = 12x16 px.
+// Visor OLED (128 x 64). Fonte tamanho 1 = 6x8 px por caractere; 2 = 12x16; 3 = 18x24.
+// Os textos fixos ficam em F("..."), na memória de programa, e são escritos direto no
+// visor, sem montar textos em buffers: assim não gastam RAM.
 
 bool pcAtivo() {
   return houveCmd && (millis() - tUltCmd < T_PC);
-}
-
-// Texto da linha de estado; 'inverte' = true para alertas (fundo aceso).
-// A ordem dos testes é a ordem de prioridade.
-void textoEstado(char *buf, size_t n, bool &inverte) {
-  inverte = true;
-  if (falha != 0) {
-    if (falha == 1) snprintf(buf, n, "FALHA 1 POT");
-    else            snprintf(buf, n, "FALHA %d", falha);
-    return;
-  }
-  if (alertaAtivo) { strncpy(buf, alertaTxt, n - 1); buf[n - 1] = '\0'; return; }
-  if (limiteAtivo) { strncpy(buf, "LIMITE AZ", n - 1); buf[n - 1] = '\0'; return; }
-  if (emRastreio && !pcAtivo()) {
-    unsigned long s = (millis() - tUltCmd) / 1000;
-    if (s > 999) s = 999;
-    snprintf(buf, n, "SEM PC %lus", s);
-    return;
-  }
-  inverte = false;
-  const char *t;
-  if (parada)           t = "PARADA";
-  else if (park == 'N') t = "PARK N";
-  else if (park == 'E') t = "PARK S-E";
-  else if (park == 'D') t = "PARK S-D";
-  else if (movendo)     t = "GIRANDO";
-  else if (emRastreio)  t = "NO ALVO";
-  else                  t = "PARADO";
-  strncpy(buf, t, n - 1);
-  buf[n - 1] = '\0';
-}
-
-int xCurso(long az) {                 // posição horizontal na barra de curso: -270 -> 4, +270 -> 124
-  az = constrain(az, AZmin, AZmax);
-  return 64 + (int)(az * 2 / 9);      // 120 px para 540 graus
 }
 
 void desenhaAbertura() {
@@ -391,17 +343,11 @@ void desenhaAbertura() {
   display.display();
 }
 
-void desenhaOperacao() {
-  char buf[22];
-  bool inv;
-  textoEstado(buf, sizeof(buf), inv);
-
-  display.clearDisplay();
-  display.setTextSize(1);
-
-  // Linha de estado + indicador PC
+// Linha de estado. A ordem dos testes é a ordem de prioridade:
+// primeiro os alertas (linha invertida), depois os estados normais.
+void desenhaEstado() {
   uint16_t cor = SSD1306_WHITE;
-  if (inv) {
+  if (falha != 0 || aviso != 0) {                 // alerta: fundo aceso, texto apagado
     display.fillRect(0, 0, 128, 9, SSD1306_WHITE);
     cor = SSD1306_BLACK;
   } else {
@@ -409,66 +355,50 @@ void desenhaOperacao() {
   }
   display.setTextColor(cor);
   display.setCursor(1, 1);
-  display.print(buf);
-  display.setCursor(104, 1);
+  if (falha != 0) {
+    display.print('E');                           // E1 = o mesmo código do "ERR 1" da serial
+    display.print(falha);
+    if (falha == 1) display.print(F(" POT"));
+  }
+  else if (aviso == 1) { display.print(F("A1 ")); display.print(azRecusado); }
+  else if (aviso == 2)   display.print(F("A2 CMD"));
+  else if (parada)       display.print(F("PARADA"));
+  else if (park)         display.print(F("PARK"));
+  else if (movendo)      display.print(F("GIRANDO"));
+  else if (emRastreio)   display.print(F("NO ALVO"));
+  else                   display.print(F("PARADO"));
+
+  display.setCursor(104, 1);                      // indicador PC
   display.print(F("PC"));
   if (pcAtivo()) display.fillCircle(123, 4, 2, cor);
   else           display.drawCircle(123, 4, 2, cor);
   display.setTextColor(SSD1306_WHITE);
+}
 
-  // Coluna de azimute
-  display.drawFastVLine(64, 13, 30, SSD1306_WHITE);
-  display.setCursor(0, 13);
-  display.print(F("AZ"));
-  display.setTextSize(2);
-  display.setCursor(14, 15);
-  display.print(Azr);
+void desenhaOperacao() {
+  display.clearDisplay();
   display.setTextSize(1);
-  display.setCursor(14, 33);
-  if (alertaAtivo && recusaEixo == 'A') {
-    display.print('x');                            // alvo recusado
-    display.print(valorRecusado);
+  desenhaEstado();
+
+  // Posição do rotor
+  display.setCursor(0, 20);
+  display.print(F("AZ"));
+  display.setTextSize(3);
+  display.setCursor(18, 15);
+  display.print(Azr);
+
+  // Linha do alvo
+  display.setTextSize(2);
+  display.setCursor(18, 45);
+  if (aviso == 1) {
+    display.print('x');                           // alvo recusado
+    display.print(azRecusado);
   } else {
-    if (sentidoMov > 0)      display.write(0x10);  // seta para a direita: azimute aumentando
-    else if (sentidoMov < 0) display.write(0x11);  // seta para a esquerda: azimute diminuindo
-    else                     display.print('=');   // parado
+    if (sentidoMov > 0)      display.write(0x10); // seta para a direita: azimute aumentando
+    else if (sentidoMov < 0) display.write(0x11); // seta para a esquerda: azimute diminuindo
+    else                     display.print('=');  // parado
     display.print(AZgp);
   }
-
-  // Coluna de elevação
-  display.setCursor(67, 13);
-  display.print(F("EL"));
-  display.setTextSize(2);
-  display.setCursor(81, 15);
-  if (TEM_EL) display.print(Elr);
-  else        display.print(F("--"));
-  display.setTextSize(1);
-  display.setCursor(81, 33);
-  if (alertaAtivo && recusaEixo == 'E') {
-    display.print('x');
-    display.print(valorRecusado);
-  } else if (TEM_EL) {
-    if (ELgp > Elr)      display.write(0x1E);      // seta para cima
-    else if (ELgp < Elr) display.write(0x1F);      // seta para baixo
-    else                 display.print('=');
-    display.print(ELgp);
-  } else {
-    display.print(F("alvo "));
-    display.print(ELgp);
-  }
-
-  // Barra de curso do azimute
-  display.drawFastHLine(4, 50, 121, SSD1306_WHITE);
-  const int marcas[] = { -270, 0, 270 };
-  for (byte i = 0; i < 3; i++) display.drawFastVLine(xCurso(marcas[i]), 47, 7, SSD1306_WHITE);
-  const int marquinhas[] = { -180, -90, 90, 180 };
-  for (byte i = 0; i < 4; i++) display.drawFastVLine(xCurso(marquinhas[i]), 48, 5, SSD1306_WHITE);
-  display.drawFastVLine(xCurso(AZgp), 44, 6, SSD1306_WHITE);             // alvo
-  int xr = xCurso(Azr);
-  display.fillTriangle(xr, 51, xr - 3, 56, xr + 3, 56, SSD1306_WHITE);   // rotor
-  display.setCursor(0, 57);   display.print(F("-270"));
-  display.setCursor(61, 57);  display.print('0');
-  display.setCursor(110, 57); display.print(F("270"));
 
   display.display();
 }
@@ -521,7 +451,7 @@ void loop() {
 
   if (movendo && T_REPORT > 0 && millis() - tReport >= T_REPORT) enviaPosicao();
 
-  if (alertaAtivo && millis() - tAlerta >= T_ALERTA) alertaAtivo = false;
+  if (aviso != 0 && millis() - tAlerta >= T_ALERTA) aviso = 0;
 
   if (millis() - tOled >= T_OLED) {
     tOled = millis();
