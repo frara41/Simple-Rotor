@@ -17,7 +17,7 @@ Este arquivo diz o que fazer agora e como trabalhar. Os detalhes estão em:
 5. Não fazer simulações para validar o código (nada de Arduino simulado, stubs, modelos do rotor ou imitação do Gpredict). A validação é feita pelo mantenedor, na bancada e no rotor. Em cada mudança, entregar um roteiro curto de teste para ele executar. Única exceção: a renderização das telas do visor OLED (FIRMWARE.md, passo F4).
 6. Não mudar nomes de arquivos nem pastas. O histórico fica no Git, não em nomes como "_v2".
 7. Repositório público: nada de dados pessoais, senhas, nomes de máquinas ou portas específicas.
-8. Ambiente de teste: Windows 8.1. Python no máximo 3.13, sem dependências novas (hoje só pyserial). Firmware gravado com a Arduino IDE 1.8.19, sem bibliotecas novas.
+8. Ambiente de teste: Windows 8.1. Python no máximo 3.13, sem dependências novas (hoje só pyserial). Firmware compilado e gravado com a Arduino IDE 2.1.1, sem bibliotecas novas.
 
 
 ## Próximos passos

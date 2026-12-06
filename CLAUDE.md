@@ -14,5 +14,5 @@ Antes de propor ou alterar qualquer código, leia docs/ROADMAP.md e o documento 
 - Explicar cada mudança de forma didática, dizendo qual trecho do código original foi substituído.
 - Não fazer simulações para validar o código, exceto a renderização das telas do OLED. Entregar um roteiro de teste de bancada.
 - Não alterar o protocolo serial, o protocolo com o Gpredict, pinos ou valores de calibração sem aprovação.
-- Python no máximo 3.13, só pyserial. Firmware para a Arduino IDE 1.8.19, sem bibliotecas novas.
+- Python no máximo 3.13, só pyserial. Firmware compilado e gravado com a Arduino IDE 2.1.1 (ambiente de teste, Windows 8.1), sem bibliotecas novas.
 - Repositório público: nada de dados pessoais, senhas, nomes de máquinas ou portas específicas.
