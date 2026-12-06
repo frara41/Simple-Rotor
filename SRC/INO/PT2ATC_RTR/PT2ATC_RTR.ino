@@ -37,7 +37,7 @@
      - ao iniciar (serve como sinal de "pronto");
      - em resposta a "?";
      - ao aceitar um novo alvo (confirma o recebimento);
-     - quando o motor para: alvo, limite de curso, comando S ou falha;
+     - quando o motor para: alvo alcançado ou ultrapassado, limite de curso, comando S ou falha;
      - a cada T_REPORT ms enquanto o motor estiver girando (T_REPORT = 0 desliga).
    Arduino -> PC: "ERR <codigo>\r\n" ao entrar em falha e em resposta a alvos recebidos
      durante a falha (em falha só ?, V, S e R/RST funcionam). Códigos:
@@ -55,7 +55,7 @@
 #include <PID_v1.h>
 #include <math.h>
 
-#define VERSAO "PT2ATC-RTR  V0.2 20261206"   // atualize a cada alteração do código
+#define VERSAO "PT2ATC-RTR  V0.3 20261206"   // atualize a cada alteração do código
 
 // ---------------- Pinos ----------------
 const int IN1 = 10;  // Pino IN1 da ponte H
@@ -74,7 +74,7 @@ const long ELmax = 180;
 
 // ---------------- Ajustes de operação ----------------
 const int vmin = 120;                 // velocidade (PWM) mínima
-const int tol = 2;                    // tolerância (graus) entre azimute do rotor e alvo
+const int tolPartida = 3;             // erro mínimo (graus) para o motor partir quando parado
 const long AZ_FOLGA_FALHA = 20;       // leitura além de AZmin/AZmax + esta folga = falha do pot
 const long AZcorteMin = -270;         // onde o motor é cortado (ajustar para dentro se o
 const long AZcorteMax = 270;          //   rotor passar do ponto por inércia)
@@ -92,6 +92,7 @@ long ELgp = 0;  // elevação alvo
 long delt = 0;  // erro (alvo - rotor)
 long vel = 0;   // PWM aplicado
 bool movendo = false;
+int sentidoMov = 0;   // sentido em que o motor está girando (+1, -1 ou 0 = parado)
 bool parada = false;  // true depois do comando S: motor fica desligado até chegar novo alvo
 byte falha = 0;       // código da falha (0 = sem falha, 1 = leitura do pot fora da faixa)
 
@@ -224,7 +225,14 @@ void controlaMotor() {
   delt = alvo - Azr;
 
   int sentido = 0;                               // +1, -1 ou 0 (parado)
-  if (labs(delt) > tol) sentido = (delt > 0) ? 1 : -1;
+  if (sentidoMov == 0) {
+    // parado: só parte se o erro passar do limiar de partida (evita liga-desliga pelo ruído)
+    if (labs(delt) > tolPartida) sentido = (delt > 0) ? 1 : -1;
+  } else {
+    // girando: continua enquanto o alvo estiver à frente, no mesmo sentido.
+    // Para quando o erro chega a zero ou troca de sinal (alcançou ou passou do alvo).
+    if (delt * sentidoMov > 0) sentido = sentidoMov;
+  }
   if (sentido > 0 && Azr >= AZcorteMax) sentido = 0;  // limites de curso
   if (sentido < 0 && Azr <= AZcorteMin) sentido = 0;
   if (parada) sentido = 0;                       // comando S: motor fica desligado
@@ -249,6 +257,7 @@ void controlaMotor() {
   }
 
   bool estavaMovendo = movendo;
+  sentidoMov = sentido;
   movendo = (sentido != 0);
   if (estavaMovendo && !movendo) enviaPosicao();   // parou: alvo, limite, S ou falha
 }
