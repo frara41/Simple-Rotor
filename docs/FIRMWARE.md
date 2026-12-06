@@ -149,6 +149,10 @@ A versão do F4 compilou com 869 bytes de variáveis globais, deixando pouca pil
   - A2 CMD: comando inválido ou elevação fora da faixa. Mesma duração.
 - Os textos ficam em F("...") e são escritos direto no visor, sem buffers e sem snprintf.
 
+### F4.2. Economia de RAM no restante do código
+
+Sem mudança de comportamento: nomes de comando comparados com strcmp_P/PSTR (ficam na memória de programa), Kp/Ki/Kd constantes, delt e vel como variáveis locais do controlaMotor(), remoção de Azr2 (não usada) e rxBuf de 24 para 16 bytes (o maior comando válido, "-270:-10", tem 8 caracteres).
+
 ## 4. Protocolo depois destes passos
 
 PC para Arduino (terminar com fim de linha):

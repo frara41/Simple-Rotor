@@ -68,7 +68,7 @@
 #include <PID_v1.h>
 #include <math.h>
 
-#define VERSAO_CURTA "V0.5"                                // atualize a cada alteração do código
+#define VERSAO_CURTA "V0.6"                                // atualize a cada alteração do código
 #define VERSAO "PT2ATC-RTR  " VERSAO_CURTA " 20261206"     // linha VER (nome, versão e data)
 
 // ---------------- Pinos ----------------
@@ -102,12 +102,9 @@ const bool IR_PARA_NORTE_NO_BOOT = false; // true = comportamento antigo (vai pa
 
 // ---------------- Estado ----------------
 long Azr = 0;   // azimute do rotor (-270..270)
-long Azr2 = 0;  // azimute do rotor (0..359)
 long Elr = 0;   // elevação do rotor (provisório: repete o alvo)
 long AZgp = 0;  // azimute alvo
 long ELgp = 0;  // elevação alvo
-long delt = 0;  // erro (alvo - rotor)
-long vel = 0;   // PWM aplicado
 bool movendo = false;
 int sentidoMov = 0;   // sentido em que o motor está girando (+1, -1 ou 0 = parado)
 bool parada = false;  // true depois do comando S: motor fica desligado até chegar novo alvo
@@ -122,7 +119,7 @@ byte aviso = 0;               // aviso em exibição: 0 = nenhum, 1 = alvo AZ fo
 unsigned long tAlerta = 0;    // momento em que o aviso começou
 long azRecusado = 0;          // valor do azimute recusado (aviso 1)
 
-char rxBuf[24];       // buffer de recepção serial
+char rxBuf[16];       // buffer de recepção serial (maior comando válido: "-270:-10")
 byte rxLen = 0;
 bool rxDescartando = false;
 unsigned long tUltChar = 0;
@@ -131,9 +128,9 @@ unsigned long tReport = 0;
 bool oledOk = false;
 
 // ---------------- PID ----------------
-double Kp = 1;    // ganho proporcional
-double Ki = 0.1;  // ganho integral
-double Kd = 0.1;  // ganho derivativo
+const double Kp = 1;    // ganho proporcional
+const double Ki = 0.1;  // ganho integral
+const double Kd = 0.1;  // ganho derivativo
 double Setpoint, Input, Output;
 PID myPID(&Input, &Output, &Setpoint, Kp, Ki, Kd, DIRECT);
 
@@ -192,10 +189,10 @@ void processaComando(char *cmd) {
 
   if (*cmd == '\0') return;
 
-  if (strcmp(cmd, "?") == 0) { registraComando(); enviaPosicao(); return; }
-  if (strcmp(cmd, "V") == 0) { registraComando(); enviaVersao(); return; }
+  if (strcmp_P(cmd, PSTR("?")) == 0) { registraComando(); enviaPosicao(); return; }
+  if (strcmp_P(cmd, PSTR("V")) == 0) { registraComando(); enviaVersao(); return; }
 
-  if (strcmp(cmd, "S") == 0) {     // parar
+  if (strcmp_P(cmd, PSTR("S")) == 0) {     // parar
     registraComando();
     AZgp = Azr;                    // o alvo passa a ser a posição atual
     parada = true;
@@ -204,7 +201,7 @@ void processaComando(char *cmd) {
     if (!movendo) enviaPosicao();  // se estava girando, o controlaMotor envia POS ao parar
     return;
   }
-  if (strcmp(cmd, "R") == 0 || strcmp(cmd, "RST") == 0) {   // limpar falha
+  if (strcmp_P(cmd, PSTR("R")) == 0 || strcmp_P(cmd, PSTR("RST")) == 0) {   // limpar falha
     registraComando();
     if (falha != 0) {
       falha = 0;
@@ -218,9 +215,9 @@ void processaComando(char *cmd) {
   }
   if (falha != 0) { registraComando(); enviaErro(); return; }  // em falha, alvos são ignorados e respondidos com ERR
 
-  if (strcmp(cmd, "N") == 0 || strcmp(cmd, "PNN") == 0)       { AZgp = 0;    ELgp = 0; park = true; }
-  else if (strcmp(cmd, "SE") == 0 || strcmp(cmd, "PSE") == 0) { AZgp = -180; ELgp = 0; park = true; }
-  else if (strcmp(cmd, "SD") == 0 || strcmp(cmd, "PSD") == 0) { AZgp = 180;  ELgp = 0; park = true; }
+  if (strcmp_P(cmd, PSTR("N")) == 0 || strcmp_P(cmd, PSTR("PNN")) == 0)       { AZgp = 0;    ELgp = 0; park = true; }
+  else if (strcmp_P(cmd, PSTR("SE")) == 0 || strcmp_P(cmd, PSTR("PSE")) == 0) { AZgp = -180; ELgp = 0; park = true; }
+  else if (strcmp_P(cmd, PSTR("SD")) == 0 || strcmp_P(cmd, PSTR("PSD")) == 0) { AZgp = 180;  ELgp = 0; park = true; }
   else {
     char *sep = strchr(cmd, ':');
     if (sep == NULL) { avisa(2); return; }   // formato inválido: ignora (aviso A2)
@@ -279,7 +276,7 @@ void controlaMotor() {
   if (falha == 0 && potForaDaFaixa()) entraFalha(1);   // leitura do pot fora da faixa
 
   long alvo = constrain(AZgp, AZmin, AZmax);
-  delt = alvo - Azr;
+  long delt = alvo - Azr;                        // erro (alvo - rotor)
 
   int sentido = 0;                               // +1, -1 ou 0 (parado)
   if (sentidoMov == 0) {
@@ -298,7 +295,6 @@ void controlaMotor() {
   if (sentido == 0) {
     myPID.SetMode(MANUAL);   // congela o PID e zera a saída enquanto parado
     Output = 0;
-    vel = 0;
     analogWrite(ENA, 0);
     digitalWrite(IN1, LOW);
     digitalWrite(IN2, LOW);
@@ -307,7 +303,7 @@ void controlaMotor() {
     Setpoint = alvo;
     myPID.SetMode(AUTOMATIC); // ao retomar, reinicia o integrador a partir de Output = 0
     myPID.Compute();
-    vel = constrain(labs((long)Output), (long)vmin, 255L);
+    long vel = constrain(labs((long)Output), (long)vmin, 255L);  // PWM aplicado
     if (sentido > 0) { digitalWrite(IN1, LOW);  digitalWrite(IN2, HIGH); }
     else             { digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);  }
     analogWrite(ENA, vel);
@@ -445,7 +441,6 @@ void loop() {
   leSerial();
 
   Azr = lerAzimute();
-  Azr2 = (Azr >= 0) ? Azr : Azr + 360;      // formato 0..359 (para uso futuro / OLED)
 
   controlaMotor();
 
