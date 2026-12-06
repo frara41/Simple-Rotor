@@ -21,6 +21,9 @@ Mudanças em 20261130:
 Mudanças em 20261206 (firmware PT2ATC-RTR V0.3):
  I2. O comando 'S' (parar) do Gpredict é repassado ao Arduino ("S"), que para o rotor.
      O próximo alvo enviado pelo Gpredict libera o rotor de novo.
+ I3. As linhas "ERR codigo" do Arduino são mostradas sempre no console (mesmo com DEBUG
+     desligado), com o significado do código. O R (limpar falha) NÃO é enviado
+     automaticamente: limpar a falha é decisão do operador.
 
 Esta versão envia azimutes positivos e elevação; exige o Gpredict configurado para azimute 0 > 360 graus.
 
@@ -54,6 +57,7 @@ PORTA_SERIAL = 'COM5'      # no Linux: '/dev/ttyUSB0' ou '/dev/ttyACM0'
 BAUD = 9600
 EL_FIXA = 30         # elevação informada ao Gpredict; None = usar a elevação informada pelo Arduino
 DEBUG = True               # True = mostra todo o tráfego com o Gpredict (GP>, <GP) e com o Arduino (ARD>)
+FALHAS = {'1': 'leitura do pot fora da faixa (fio do pot aberto ou em curto)'}   # códigos do "ERR"
 
 
 # =============================================================================================================
@@ -90,7 +94,7 @@ def abre_serial():
 
 def le_serial():
     '''Consome tudo o que chegou do Arduino e atualiza pos_rotor com a última linha "POS az el".
-    Linhas "VER ..." são impressas; as demais são ignoradas.'''
+    Linhas "VER ..." e "ERR ..." são impressas; as demais são ignoradas.'''
     global rx_serial, pos_rotor
     rx_serial += arduino.read(arduino.in_waiting)
     *linhas, rx_serial = rx_serial.split(b'\n')     # o pedaço final (incompleto) fica no buffer
@@ -102,6 +106,11 @@ def le_serial():
             continue
         if partes[0] == 'VER':
             print('Arduino: %s' % ' '.join(partes))
+        elif partes[0] == 'ERR':
+            codigo = partes[1] if len(partes) > 1 else '?'
+            print('*** FALHA NO ARDUINO: ERR %s - %s' % (codigo, FALHAS.get(codigo, 'código desconhecido')))
+            print('*** o rotor não se move até a falha ser limpa '
+                  '(corrija a causa e envie R, ou reinicie o Arduino)')
         elif partes[0] == 'POS' and len(partes) == 3:
             try:
                 pos_rotor = (int(partes[1]) % 360, int(partes[2]))   # -270..270 -> 0..359
