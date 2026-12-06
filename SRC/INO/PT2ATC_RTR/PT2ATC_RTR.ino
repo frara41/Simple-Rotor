@@ -4,7 +4,7 @@
 
    Calibrado para o Protótipo 02 (PVC). Esta versão controla apenas o AZIMUTE.
 
-   Reinicio do desenvolvimento, com ajuda do Claudinho 
+   Reinicio do desenvolvimento, com ajuda do Claudinho <> 20261206
    Mudanças em relação à 4P2b (versão em uso no rotor em nov/2026):
    - leitura serial não bloqueante (Serial.readString() travava o loop por 1 s a cada comando);
    - aceita mensagens terminadas em '\n' OU encerradas por silêncio (compatível com o GPreader atual);
@@ -71,7 +71,7 @@ const long ELmax = 180;
 const int vmin = 120;                 // velocidade (PWM) mínima
 const int tol = 2;                    // tolerância (graus) entre azimute do rotor e alvo
 const unsigned long T_OLED = 250;     // ms entre atualizações do OLED
-const unsigned long T_REPORT = 2000;  // ms entre envios de posição com o motor girando (0 = desliga)
+const unsigned long T_REPORT = 1000;  // ms entre envios de posição com o motor girando (0 = desliga)
 const unsigned long T_GAP = 30;       // ms de silêncio que encerram uma mensagem sem '\n'
 const bool IR_PARA_NORTE_NO_BOOT = false; // true = comportamento antigo (vai para 0 ao reiniciar)
 
