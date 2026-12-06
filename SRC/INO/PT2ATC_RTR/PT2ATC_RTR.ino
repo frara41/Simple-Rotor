@@ -21,11 +21,16 @@
    Protocolo serial (9600 bps):
    PC -> Arduino (terminar com '\n'; sem terminador também funciona, encerrado por silêncio de T_GAP ms)
      "az:el"   alvo, az em graus no formato do rotor (-270..270), el em graus
-     "PNN"     parking Norte (0:0)
-     "PSE"     parking Sul pela esquerda (-180:0)
-     "PSD"     parking Sul pela direita (180:0)
+     "N"  ou "PNN"   parking Norte (0:0)
+     "SE" ou "PSE"   parking Sul pela esquerda (-180:0)
+     "SD" ou "PSD"   parking Sul pela direita (180:0)
+     "S"       parar: o alvo passa a ser a posição atual e o motor fica desligado
+               até chegar um novo alvo; responde com POS
+     "R"  ou "RST"   limpar falha (sem efeito até existir o estado de falha); responde com POS
      "?"       pede a posição atual
      "V"       pede a versão do código
+   Os comandos são aceitos em maiúsculas ou minúsculas e reconhecidos pela linha inteira
+   (S, SE e SD não se confundem). No Monitor Serial, use a opção "Nova linha".
    Arduino -> PC: "VER <nome e versão>\r\n" ao iniciar e em resposta a "V"
    Arduino -> PC: "POS <az> <el>\r\n"  (az no formato do rotor, -270..270), enviada:
      - ao iniciar (serve como sinal de "pronto");
@@ -45,7 +50,7 @@
 #include <PID_v1.h>
 #include <math.h>
 
-#define VERSAO "PT2ATC-RTR  V0.0 20261203"   // atualize a cada alteração do código
+#define VERSAO "PT2ATC-RTR  V0.1 20261206"   // atualize a cada alteração do código
 
 // ---------------- Pinos ----------------
 const int IN1 = 10;  // Pino IN1 da ponte H
@@ -79,6 +84,7 @@ long ELgp = 0;  // elevação alvo
 long delt = 0;  // erro (alvo - rotor)
 long vel = 0;   // PWM aplicado
 bool movendo = false;
+bool parada = false;  // true depois do comando S: motor fica desligado até chegar novo alvo
 
 char rxBuf[24];       // buffer de recepção serial
 byte rxLen = 0;
@@ -122,13 +128,22 @@ void processaComando(char *cmd) {
   while (*cmd == ' ' || *cmd == '\t') cmd++;          // ignora espaços à esquerda
   char *fim = cmd + strlen(cmd);
   while (fim > cmd && (fim[-1] == ' ' || fim[-1] == '\t')) *--fim = '\0'; // e à direita
+  for (char *p = cmd; *p; p++) *p = toupper(*p);   // aceita maiúsculas ou minúsculas
 
   if (strcmp(cmd, "?") == 0) { enviaPosicao(); return; }
   if (strcmp(cmd, "V") == 0) { enviaVersao(); return; }
 
-  if (strcmp(cmd, "PNN") == 0)      { AZgp = 0;    ELgp = 0; }
-  else if (strcmp(cmd, "PSE") == 0) { AZgp = -180; ELgp = 0; }
-  else if (strcmp(cmd, "PSD") == 0) { AZgp = 180;  ELgp = 0; }
+  if (strcmp(cmd, "S") == 0) {     // parar
+    AZgp = Azr;                    // o alvo passa a ser a posição atual
+    parada = true;
+    if (!movendo) enviaPosicao();  // se estava girando, o controlaMotor envia POS ao parar
+    return;
+  }
+  if (strcmp(cmd, "R") == 0 || strcmp(cmd, "RST") == 0) { enviaPosicao(); return; } // limpar falha: efeito a partir do F2
+
+  if (strcmp(cmd, "N") == 0 || strcmp(cmd, "PNN") == 0)       { AZgp = 0;    ELgp = 0; }
+  else if (strcmp(cmd, "SE") == 0 || strcmp(cmd, "PSE") == 0) { AZgp = -180; ELgp = 0; }
+  else if (strcmp(cmd, "SD") == 0 || strcmp(cmd, "PSD") == 0) { AZgp = 180;  ELgp = 0; }
   else {
     char *sep = strchr(cmd, ':');
     if (sep == NULL) return;                 // formato inválido: ignora
@@ -142,6 +157,7 @@ void processaComando(char *cmd) {
     AZgp = az;
     ELgp = el;
   }
+  parada = false;  // alvo válido: libera o motor depois de um S
   Elr = ELgp;      // provisório, até existir pot de elevação
   enviaPosicao();  // confirma o recebimento do alvo
 }
@@ -177,6 +193,7 @@ void controlaMotor() {
   if (labs(delt) > tol) sentido = (delt > 0) ? 1 : -1;
   if (sentido > 0 && Azr >= AZmax) sentido = 0;  // limites de curso
   if (sentido < 0 && Azr <= AZmin) sentido = 0;
+  if (parada) sentido = 0;                       // comando S: motor fica desligado
 
   if (sentido == 0) {
     myPID.SetMode(MANUAL);   // congela o PID e zera a saída enquanto parado
