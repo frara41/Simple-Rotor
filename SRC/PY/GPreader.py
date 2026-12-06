@@ -1,5 +1,5 @@
 ''''
-GPreader v20261130 (base: GPreader3c3 de 20250114)
+GPreader v20261206 (base: GPreader3c3 de 20250114)
 
 ===
 Conecta com o Gpredict via TCP/IP
@@ -17,6 +17,10 @@ Mudanças em 20261130:
     envia o '\n'), separa comandos que cheguem juntos, exatamente uma resposta por comando, 'q' encerra sem erro, comandos desconhecidos recebem RPRT -4; código morto removido
  3. O comando 'p' devolve a posição lida do Arduino (linhas "POS az el" do firmware 4P2d).
     Elevação: fixa em EL_FIXA enquanto não houver pot de elevação (EL_FIXA = None usa o valor do Arduino)
+
+Mudanças em 20261206 (firmware PT2ATC-RTR V0.3):
+ I2. O comando 'S' (parar) do Gpredict é repassado ao Arduino ("S"), que para o rotor.
+     O próximo alvo enviado pelo Gpredict libera o rotor de novo.
 
 Esta versão envia azimutes positivos e elevação; exige o Gpredict configurado para azimute 0 > 360 graus.
 
@@ -256,7 +260,7 @@ while pos_rotor is None and time.time() < fim_espera:
     le_serial()
     time.sleep(0.05)
 if pos_rotor is None:
-    print('ATENÇÃO: o Arduino não respondeu. Confira PORTA_SERIAL e o firmware (4P2d).')
+    print('ATENÇÃO: o Arduino não respondeu. Confira PORTA_SERIAL e o firmware (PT2ATC-RTR).')
 else:
     print('posição inicial do rotor: az = %s el = %s' % pos_rotor)
 
@@ -274,6 +278,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             elif cmd.startswith(b'P'):
                 responde(conn, comando_P(cmd))
             elif cmd == b'S':
+                print('parada pedida pelo Gpredict: enviando S ao Arduino')
+                arduino.write(b'S\n')
                 responde(conn, b'RPRT 0\n')
             elif cmd == b'\\dump_state':
                 responde(conn, b'RPRT 0\n')
