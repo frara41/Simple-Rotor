@@ -26,7 +26,8 @@
      "SD" ou "PSD"   parking Sul pela direita (180:0)
      "S"       parar: o alvo passa a ser a posição atual e o motor fica desligado
                até chegar um novo alvo; responde com POS
-     "R"  ou "RST"   limpar falha (sem efeito até existir o estado de falha); responde com POS
+     "R"  ou "RST"   limpar falha; responde com POS. Depois de limpar, o rotor fica parado
+               até chegar um novo alvo. Se a causa continuar, a falha volta na hora.
      "?"       pede a posição atual
      "V"       pede a versão do código
    Os comandos são aceitos em maiúsculas ou minúsculas e reconhecidos pela linha inteira
@@ -36,8 +37,12 @@
      - ao iniciar (serve como sinal de "pronto");
      - em resposta a "?";
      - ao aceitar um novo alvo (confirma o recebimento);
-     - quando o rotor chega ao alvo (ou para no limite de curso);
+     - quando o motor para: alvo, limite de curso, comando S ou falha;
      - a cada T_REPORT ms enquanto o motor estiver girando (T_REPORT = 0 desliga).
+   Arduino -> PC: "ERR <codigo>\r\n" ao entrar em falha e em resposta a alvos recebidos
+     durante a falha (em falha só ?, V, S e R/RST funcionam). Códigos:
+     1 = leitura do pot fora da faixa possível (fio do pot aberto ou em curto).
+     Os outros códigos ficam reservados.
    Nesta versão não há pot de elevação: <el> repete o alvo de elevação recebido.
 
    No Arduino Uno/Nano: A4 = SDA, A5 = SCL; o display funcionou com 3,3 V.
@@ -50,7 +55,7 @@
 #include <PID_v1.h>
 #include <math.h>
 
-#define VERSAO "PT2ATC-RTR  V0.1 20261206"   // atualize a cada alteração do código
+#define VERSAO "PT2ATC-RTR  V0.2 20261206"   // atualize a cada alteração do código
 
 // ---------------- Pinos ----------------
 const int IN1 = 10;  // Pino IN1 da ponte H
@@ -70,6 +75,9 @@ const long ELmax = 180;
 // ---------------- Ajustes de operação ----------------
 const int vmin = 120;                 // velocidade (PWM) mínima
 const int tol = 2;                    // tolerância (graus) entre azimute do rotor e alvo
+const long AZ_FOLGA_FALHA = 20;       // leitura além de AZmin/AZmax + esta folga = falha do pot
+const long AZcorteMin = -270;         // onde o motor é cortado (ajustar para dentro se o
+const long AZcorteMax = 270;          //   rotor passar do ponto por inércia)
 const unsigned long T_OLED = 250;     // ms entre atualizações do OLED
 const unsigned long T_REPORT = 1000;  // ms entre envios de posição com o motor girando (0 = desliga)
 const unsigned long T_GAP = 30;       // ms de silêncio que encerram uma mensagem sem '\n'
@@ -85,6 +93,7 @@ long delt = 0;  // erro (alvo - rotor)
 long vel = 0;   // PWM aplicado
 bool movendo = false;
 bool parada = false;  // true depois do comando S: motor fica desligado até chegar novo alvo
+byte falha = 0;       // código da falha (0 = sem falha, 1 = leitura do pot fora da faixa)
 
 char rxBuf[24];       // buffer de recepção serial
 byte rxLen = 0;
@@ -124,6 +133,20 @@ void enviaVersao() {
   Serial.println(F("VER " VERSAO));
 }
 
+void enviaErro() {
+  Serial.print(F("ERR "));
+  Serial.println(falha);
+}
+
+void entraFalha(byte codigo) {   // o motor é desligado pelo controlaMotor, na mesma passada
+  falha = codigo;
+  enviaErro();
+}
+
+bool potForaDaFaixa() {          // fio do pot aberto ou em curto: leitura perto de 0 ou de 1023
+  return Azr < AZmin - AZ_FOLGA_FALHA || Azr > AZmax + AZ_FOLGA_FALHA;
+}
+
 void processaComando(char *cmd) {
   while (*cmd == ' ' || *cmd == '\t') cmd++;          // ignora espaços à esquerda
   char *fim = cmd + strlen(cmd);
@@ -139,7 +162,16 @@ void processaComando(char *cmd) {
     if (!movendo) enviaPosicao();  // se estava girando, o controlaMotor envia POS ao parar
     return;
   }
-  if (strcmp(cmd, "R") == 0 || strcmp(cmd, "RST") == 0) { enviaPosicao(); return; } // limpar falha: efeito a partir do F2
+  if (strcmp(cmd, "R") == 0 || strcmp(cmd, "RST") == 0) {   // limpar falha
+    if (falha != 0) {
+      falha = 0;
+      AZgp = Azr;      // não retoma o movimento antigo sozinho
+      parada = true;   // espera um alvo novo
+    }
+    enviaPosicao();
+    return;
+  }
+  if (falha != 0) { enviaErro(); return; }  // em falha, alvos são ignorados e respondidos com ERR
 
   if (strcmp(cmd, "N") == 0 || strcmp(cmd, "PNN") == 0)       { AZgp = 0;    ELgp = 0; }
   else if (strcmp(cmd, "SE") == 0 || strcmp(cmd, "PSE") == 0) { AZgp = -180; ELgp = 0; }
@@ -186,14 +218,17 @@ void leSerial() {
 }
 
 void controlaMotor() {
+  if (falha == 0 && potForaDaFaixa()) entraFalha(1);   // leitura do pot fora da faixa
+
   long alvo = constrain(AZgp, AZmin, AZmax);
   delt = alvo - Azr;
 
   int sentido = 0;                               // +1, -1 ou 0 (parado)
   if (labs(delt) > tol) sentido = (delt > 0) ? 1 : -1;
-  if (sentido > 0 && Azr >= AZmax) sentido = 0;  // limites de curso
-  if (sentido < 0 && Azr <= AZmin) sentido = 0;
+  if (sentido > 0 && Azr >= AZcorteMax) sentido = 0;  // limites de curso
+  if (sentido < 0 && Azr <= AZcorteMin) sentido = 0;
   if (parada) sentido = 0;                       // comando S: motor fica desligado
+  if (falha != 0) sentido = 0;                   // falha: motor desligado
 
   if (sentido == 0) {
     myPID.SetMode(MANUAL);   // congela o PID e zera a saída enquanto parado
@@ -215,7 +250,7 @@ void controlaMotor() {
 
   bool estavaMovendo = movendo;
   movendo = (sentido != 0);
-  if (estavaMovendo && !movendo) enviaPosicao();   // chegou ao alvo (ou ao limite)
+  if (estavaMovendo && !movendo) enviaPosicao();   // parou: alvo, limite, S ou falha
 }
 
 void atualizaOled() {
@@ -260,6 +295,7 @@ void setup() {
   Elr = ELgp;
   enviaVersao();                            // identifica o código gravado na placa
   enviaPosicao();                           // primeira linha: sinal de "pronto"
+  if (potForaDaFaixa()) entraFalha(1);      // verifica o pot antes de qualquer movimento
 }
 
 void loop() {
