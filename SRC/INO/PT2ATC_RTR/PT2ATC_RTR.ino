@@ -69,7 +69,7 @@
 #include <PID_v1.h>
 #include <math.h>
 
-#define VERSAO_CURTA "V0.7"                                // atualize a cada alteração do código
+#define VERSAO_CURTA "V0.7a"                                // atualize a cada alteração do código
 #define VERSAO "PT2ATC-RTR  " VERSAO_CURTA " 20261209"     // linha VER (nome, versão e data)
 
 // ---------------- Pinos ----------------
@@ -97,7 +97,7 @@ const unsigned long T_OLED = 250;     // ms entre atualizações do OLED
 const unsigned long T_SPLASH = 2000;  // ms de exibição da tela de abertura
 const unsigned long T_PC = 30000;     // ms sem comandos para apagar o indicador PC
 const unsigned long T_ALERTA = 5000;  // ms de exibição dos avisos A1 e A2
-const unsigned long T_REPORT = 1000;  // ms entre envios de posição com o motor girando (0 = desliga)
+const unsigned long T_REPORT = 2000;  // ms entre envios de posição com o motor girando (0 = desliga)
 const unsigned long T_GAP = 30;       // ms de silêncio que encerram uma mensagem sem '\n'
 const bool IR_PARA_NORTE_NO_BOOT = false; // true = comportamento antigo (vai para 0 ao reiniciar)
 
@@ -130,9 +130,9 @@ unsigned long tReport = 0;
 bool oledOk = false;
 
 // ---------------- PID ----------------
-const double Kp = 1;    // ganho proporcional
-const double Ki = 0.1;  // ganho integral
-const double Kd = 0.1;  // ganho derivativo
+const double Kp = 8;    // ganho proporcional
+const double Ki = 5;  // ganho integral
+const double Kd = 0;  // ganho derivativo
 double Setpoint, Input, Output;
 PID myPID(&Input, &Output, &Setpoint, Kp, Ki, Kd, DIRECT);
 
