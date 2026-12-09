@@ -51,7 +51,8 @@
      comando válido nos últimos T_PC ms);
    - "AZ" e a posição do rotor em fonte grande (-270..270); abaixo, a linha do alvo
      (seta para a direita/esquerda se o azimute vai aumentar/diminuir, "=" se parado).
-   Estados: PARADO, GIRANDO, NO ALVO, PARK, PARADA (depois do S).
+   Estados: PARADO, PWM nnn (girando; nnn = PWM aplicado ao motor, 0..255), NO ALVO, PARK,
+   PARADA (depois do S). O "PWM nnn" substituiu o "GIRANDO" para diagnóstico (D1).
    Alertas (linha de cima invertida), por prioridade:
      E1 POT  falha 1 (o mesmo código do "ERR 1" da serial), até o R; E2, E3... reservados
      A1 nnn  aviso 1: alvo de azimute fora da faixa (nnn = valor recusado; a linha do
@@ -68,8 +69,8 @@
 #include <PID_v1.h>
 #include <math.h>
 
-#define VERSAO_CURTA "V0.6"                                // atualize a cada alteração do código
-#define VERSAO "PT2ATC-RTR  " VERSAO_CURTA " 20261206"     // linha VER (nome, versão e data)
+#define VERSAO_CURTA "V0.7"                                // atualize a cada alteração do código
+#define VERSAO "PT2ATC-RTR  " VERSAO_CURTA " 20261209"     // linha VER (nome, versão e data)
 
 // ---------------- Pinos ----------------
 const int IN1 = 10;  // Pino IN1 da ponte H
@@ -109,6 +110,7 @@ bool movendo = false;
 int sentidoMov = 0;   // sentido em que o motor está girando (+1, -1 ou 0 = parado)
 bool parada = false;  // true depois do comando S: motor fica desligado até chegar novo alvo
 byte falha = 0;       // código da falha (0 = sem falha, 1 = leitura do pot fora da faixa)
+byte pwmAtual = 0;    // PWM aplicado ao motor (0 = desligado), mostrado no visor (diagnóstico D1)
 
 // ---------------- Estado da operação (para o visor) ----------------
 bool emRastreio = false;      // último comando de movimento foi um alvo az:el
@@ -298,6 +300,7 @@ void controlaMotor() {
     analogWrite(ENA, 0);
     digitalWrite(IN1, LOW);
     digitalWrite(IN2, LOW);
+    pwmAtual = 0;
   } else {
     Input = Azr;
     Setpoint = alvo;
@@ -307,6 +310,7 @@ void controlaMotor() {
     if (sentido > 0) { digitalWrite(IN1, LOW);  digitalWrite(IN2, HIGH); }
     else             { digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);  }
     analogWrite(ENA, vel);
+    pwmAtual = vel;
   }
 
   bool estavaMovendo = movendo;
@@ -360,7 +364,7 @@ void desenhaEstado() {
   else if (aviso == 2)   display.print(F("A2 CMD"));
   else if (parada)       display.print(F("PARADA"));
   else if (park)         display.print(F("PARK"));
-  else if (movendo)      display.print(F("GIRANDO"));
+  else if (movendo)    { display.print(F("PWM ")); display.print(pwmAtual); }  // diagnóstico D1
   else if (emRastreio)   display.print(F("NO ALVO"));
   else                   display.print(F("PARADO"));
 

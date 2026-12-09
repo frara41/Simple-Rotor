@@ -28,6 +28,7 @@ Firmware (detalhes em FIRMWARE.md), nesta ordem:
 - F2. Proteções: estado de falha, leitura do pot fora da faixa e limites de curso
 - F3. Correção do apontamento: parar quando o rotor passar do alvo
 - F4. Novo visor OLED (simplificado no F4.1; economia de RAM no F4.2)
+- D1. Diagnóstico: PWM do motor no visor, para investigar os travamentos do rotor em operação
 
 Interface (detalhes em INTERFACE.md), cada item depois do passo do firmware de que depende:
 

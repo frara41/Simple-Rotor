@@ -153,6 +153,16 @@ A versão do F4 compilou com 869 bytes de variáveis globais, deixando pouca pil
 
 Sem mudança de comportamento: nomes de comando comparados com strcmp_P/PSTR (ficam na memória de programa), Kp/Ki/Kd constantes, delt e vel como variáveis locais do controlaMotor(), remoção de Azr2 (não usada) e rxBuf de 24 para 16 bytes (o maior comando válido, "-270:-10", tem 8 caracteres).
 
+### D1. Diagnóstico: PWM do motor no visor
+
+Motivo: em duas ocasiões o rotor recebeu alvos (visíveis no Gpredict e no visor, com a seta na linha do alvo), mas não se moveu, e o delta chegou a 30 graus. A seta indica que o firmware estava comandando o motor. Hipóteses: ponto duro nos mancais (torque insuficiente), mau contato na alimentação do motor ou bug.
+
+- Com o motor girando, a linha de estado mostra "PWM nnn" (PWM aplicado em ENA, de 0 a 255) no lugar de "GIRANDO". Os outros estados e alertas não mudam.
+- Nova variável global pwmAtual (1 byte), atualizada no controlaMotor().
+- Observação: com Kp = 1, a saída do PID só passa de vmin (120) com erro acima de 120 graus. Assim, no rastreio o motor parte sempre com PWM 120, e com o rotor travado só a parte integral aumenta o PWM, devagar (cerca de 0,1 x erro por segundo).
+- Uso: no próximo travamento, anotar o PWM do visor e a corrente do motor (amperímetro em série). PWM alto e corrente alta: travamento mecânico. PWM presente e corrente perto de zero: mau contato ou ponte H.
+- Teste: enviar alvos de 5 em 5 graus pelo curso todo, anotando o PWM e a corrente em cada passo, para localizar o ponto duro.
+
 ## 4. Protocolo depois destes passos
 
 PC para Arduino (terminar com fim de linha):
